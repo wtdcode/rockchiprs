@@ -1,9 +1,7 @@
-mod common;
-
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use common::{Command, ExampleDeviceAsync, Opts};
 use rockusb::nusb::Device;
+use rockusb_cli::{Command, ExampleDeviceAsync, Opts};
 
 fn list_available_devices() -> Result<()> {
     let devices = rockusb::nusb::devices()?;

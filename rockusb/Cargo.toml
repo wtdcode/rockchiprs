@@ -29,16 +29,10 @@ maybe-async-cfg = "0.2.5"
 
 [dev-dependencies]
 anyhow = "1.0.69"
-bmap-parser = "0.2.0"
 clap = { version = "4.2", features = ["derive"] }
-clap-num = "1.0"
-flate2 = "1.0.25"
-rockfile = { path = "../rockfile", version = "0.1.2" }
+rockusb-cli = { path = "../rockusb-cli", features = ["libusb", "nusb"] }
 rusb = "0.9.1"
 tokio = { version = "1.40.0", features = ["full"] }
-futures = { version = "0.3.31", features = ["compat", "io-compat"]}
-tokio-util = { version = "0.7.12", features = ["compat"] }
-async-compression = { version = "0.4.5", features = ["gzip", "futures-io"] }
 
 [package.metadata.docs.rs]
 all-features = true

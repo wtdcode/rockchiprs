@@ -1,8 +1,7 @@
-mod common;
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use common::ExampleDevice;
 use rockusb::libusb::DeviceUnavalable;
+use rockusb_cli::{Command, ExampleDevice, Opts};
 
 fn list_available_devices() -> Result<()> {
     let devices = rockusb::libusb::Devices::new()?;
@@ -20,10 +19,10 @@ fn list_available_devices() -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let opt = common::Opts::parse();
+    let opt = Opts::parse();
 
     // Commands that don't talk a device
-    if matches!(opt.command, common::Command::List) {
+    if matches!(opt.command, Command::List) {
         return list_available_devices();
     }
 

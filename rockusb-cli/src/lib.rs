@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Result, anyhow, ensure};
 use bmap_parser::Bmap;
-use clap::{Arg, ValueEnum};
+use clap::ValueEnum;
 use clap_num::maybe_hex;
 use flate2::read::GzDecoder;
 use rockfile::boot::{
@@ -54,7 +54,6 @@ fn find_bmap(img: &Path) -> Option<PathBuf> {
     sync(keep_self),
     async(feature = "async", idents(Device(async = "DeviceAsync")))
 )]
-#[allow(dead_code)]
 pub struct ExampleDevice<T> {
     device: Device<T>,
 }
@@ -66,7 +65,6 @@ pub struct ExampleDevice<T> {
         idents(Device(async = "DeviceAsync"), Transport(async = "TransportAsync"))
     )
 )]
-#[allow(dead_code)]
 impl<T> ExampleDevice<T>
 where
     T: Transport + Send + Unpin + 'static,
@@ -380,7 +378,7 @@ where
     }
 }
 
-#[derive(Debug, clap::Parser)]
+#[derive(Debug, clap::Subcommand)]
 pub enum Command {
     /// List rockchip devices in rockusb mode
     #[command(alias = "ld")]
@@ -457,7 +455,6 @@ impl Command {
             )
         )
     )]
-    #[allow(dead_code)]
     pub async fn run<T>(self, mut device: ExampleDevice<T>) -> Result<()>
     where
         T: Transport + Send + Unpin + 'static,
