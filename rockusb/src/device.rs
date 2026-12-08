@@ -8,7 +8,10 @@ use std::{
 
 use crate::{
     operation::OperationSteps,
-    protocol::{Capability, ChipInfo, FlashId, FlashInfo, ResetOpcode, SECTOR_SIZE, StorageIndex},
+    protocol::{
+        Capability, ChipInfo, CommandBlock, FlashId, FlashInfo, ResetOpcode, SECTOR_SIZE,
+        StorageIndex,
+    },
 };
 
 #[cfg(feature = "async")]
@@ -171,6 +174,39 @@ where
         self.transport
             .handle_operation(crate::operation::reset_device(opcode))
             .await
+    }
+
+    /// Run a custom command with no data phase; see [`CommandBlock::custom`]
+    pub async fn custom(&mut self, command: CommandBlock) -> DeviceResult<(), T> {
+        self.transport
+            .handle_operation(crate::operation::custom(command))
+            .await
+    }
+
+    /// Run a custom command that reads `data.len()` bytes from the device;
+    /// returns how many the device says it sent. See [`CommandBlock::custom`]
+    pub async fn custom_read(
+        &mut self,
+        command: CommandBlock,
+        data: &mut [u8],
+    ) -> DeviceResult<u32, T> {
+        self.transport
+            .handle_operation(crate::operation::custom_read(command, data))
+            .await
+            .map(|t| t.into())
+    }
+
+    /// Run a custom command that sends `data` to the device; returns how many
+    /// bytes the device says it took. See [`CommandBlock::custom`]
+    pub async fn custom_write(
+        &mut self,
+        command: CommandBlock,
+        data: &[u8],
+    ) -> DeviceResult<u32, T> {
+        self.transport
+            .handle_operation(crate::operation::custom_write(command, data))
+            .await
+            .map(|t| t.into())
     }
 
     /// Switch to a different storage device

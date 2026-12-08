@@ -484,6 +484,36 @@ pub fn write_lba(start_sector: u32, write: &[u8]) -> UsbOperation<'_, Transferre
     )
 }
 
+/// Create an operation for a custom command with no data phase.
+///
+/// Together with [`CommandBlock::custom`] this runs commands this library
+/// does not model, such as vendor extensions. The command block's data phase
+/// is cleared.
+pub fn custom(command: CommandBlock) -> UsbOperation<'static, ()> {
+    UsbOperation::new(command.with_data_phase(Direction::Out, 0))
+}
+
+/// Create an operation for a custom command that reads `read.len()` bytes
+/// from the device.
+///
+/// See [`custom`]. The command block's data phase is set to an IN transfer of
+/// `read.len()` bytes; the result is how many of them the device says it
+/// sent (the transfer length minus the status residue).
+pub fn custom_read(command: CommandBlock, read: &mut [u8]) -> UsbOperation<'_, Transferred> {
+    let len = u32::try_from(read.len()).expect("custom command data phase too long");
+    UsbOperation::new_read(command.with_data_phase(Direction::In, len), read)
+}
+
+/// Create an operation for a custom command that sends `write` to the
+/// device.
+///
+/// See [`custom`]. The command block's data phase is set to an OUT transfer
+/// of `write.len()` bytes.
+pub fn custom_write(command: CommandBlock, write: &[u8]) -> UsbOperation<'_, Transferred> {
+    let len = u32::try_from(write.len()).expect("custom command data phase too long");
+    UsbOperation::new_write(command.with_data_phase(Direction::Out, len), write)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -546,5 +576,96 @@ mod test {
             }
             o => panic!("Unexpected step: {:?}", o),
         }
+    }
+
+    fn finish_status(data: &mut [u8], tag: [u8; 4], status: u8) {
+        data.fill(0);
+        data[..4].copy_from_slice(b"USBS");
+        data[4..8].copy_from_slice(&tag);
+        data[12] = status;
+    }
+
+    #[test]
+    fn custom_read_operation() {
+        let mut reply = [0u8; 16];
+        let mut o = custom_read(CommandBlock::custom(0xc2).with_opcode(7), &mut reply);
+        let tag = match o.step() {
+            UsbStep::WriteBulk { data } if data.len() == protocol::COMMAND_BLOCK_BYTES => {
+                // transfer length 16, direction in, code 0xc2, opcode 7
+                assert_eq!(&data[8..12], &16u32.to_le_bytes());
+                assert_eq!(data[12], 0x80);
+                assert_eq!(&data[15..17], &[0xc2, 7]);
+                [data[4], data[5], data[6], data[7]]
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        };
+        match o.step() {
+            UsbStep::ReadBulk { data } if data.len() == 16 => data.fill(0x5a),
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        match o.step() {
+            UsbStep::ReadBulk { data } if data.len() == protocol::COMMAND_STATUS_BYTES => {
+                finish_status(data, tag, 0)
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        match o.step() {
+            UsbStep::Finished(Ok(t)) => assert_eq!(u32::from(t), 16),
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        assert_eq!(reply, [0x5a; 16]);
+    }
+
+    #[test]
+    fn custom_write_operation() {
+        let payload = [0x11u8; 32];
+        let mut o = custom_write(CommandBlock::custom(0xc0), &payload);
+        let tag = match o.step() {
+            UsbStep::WriteBulk { data } if data.len() == protocol::COMMAND_BLOCK_BYTES => {
+                assert_eq!(&data[8..12], &32u32.to_le_bytes());
+                assert_eq!(data[12], 0);
+                assert_eq!(data[15], 0xc0);
+                [data[4], data[5], data[6], data[7]]
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        };
+        match o.step() {
+            UsbStep::WriteBulk { data } => assert_eq!(data, &payload),
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        match o.step() {
+            UsbStep::ReadBulk { data } if data.len() == protocol::COMMAND_STATUS_BYTES => {
+                finish_status(data, tag, 1)
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        match o.step() {
+            UsbStep::Finished(Err(UsbOperationError::FailedStatus)) => {}
+            o => panic!("Unexpected step: {:?}", o),
+        }
+    }
+
+    #[test]
+    fn custom_without_data_phase() {
+        // A data phase set on the block beforehand is cleared.
+        let cb = CommandBlock::custom(0xff)
+            .with_opcode(6)
+            .with_data_phase(Direction::In, 64);
+        let mut o = custom(cb);
+        let tag = match o.step() {
+            UsbStep::WriteBulk { data } => {
+                assert_eq!(&data[8..13], &[0, 0, 0, 0, 0]);
+                assert_eq!(&data[15..17], &[0xff, 6]);
+                [data[4], data[5], data[6], data[7]]
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        };
+        match o.step() {
+            UsbStep::ReadBulk { data } if data.len() == protocol::COMMAND_STATUS_BYTES => {
+                finish_status(data, tag, 0)
+            }
+            o => panic!("Unexpected step: {:?}", o),
+        }
+        assert!(matches!(o.step(), UsbStep::Finished(Ok(()))));
     }
 }

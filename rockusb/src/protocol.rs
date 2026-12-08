@@ -15,7 +15,7 @@ pub enum Direction {
 
 #[non_exhaustive]
 #[repr(u8)]
-#[derive(Debug, Eq, PartialEq, Clone, Copy, IntoPrimitive, TryFromPrimitive)]
+#[derive(Debug, Eq, PartialEq, Clone, Copy, IntoPrimitive, FromPrimitive)]
 pub enum CommandCode {
     TestUnitReady = 0,
     ReadFlashId = 0x01,
@@ -44,6 +44,12 @@ pub enum CommandCode {
     GetStorageMedia = 0x2B,
     ReadCapability = 0xAA,
     DeviceReset = 0xFF,
+    /// Any command code this library does not model, vendor extensions
+    /// included. It carries the code, so it round-trips:
+    /// `u8::from(CommandCode::Other(c)) == c`. Build such commands with
+    /// [`CommandBlock::custom`].
+    #[num_enum(catch_all)]
+    Other(u8) = 0xFE,
 }
 
 #[repr(u8)]
@@ -324,6 +330,8 @@ impl std::fmt::Display for StorageIndex {
 pub enum CommandBlockParseError {
     #[error("Invalid Command block signature: {0:x?}")]
     InvalidSignature([u8; 4]),
+    /// No longer returned: codes this library does not model parse as
+    /// [`CommandCode::Other`]. Kept so existing matches still compile.
     #[error("Unknown Command code : {0:x}")]
     UnknownCommandCode(u8),
     #[error("Unknown flags: {0:x}")]
@@ -540,6 +548,64 @@ impl CommandBlock {
         }
     }
 
+    /// A command block for any command code, typically a vendor extension
+    /// this library does not model.
+    ///
+    /// The block starts out with no data phase, a zero opcode, address and
+    /// length, and a 6 byte command data block; set the fields the command
+    /// uses with the `with_*` methods. The data phase (direction and
+    /// transfer length) is set by the operation that runs it:
+    /// [`crate::operation::custom`], [`crate::operation::custom_read`] or
+    /// [`crate::operation::custom_write`].
+    pub fn custom(code: u8) -> CommandBlock {
+        CommandBlock {
+            tag: fastrand::u32(..),
+            transfer_length: 0,
+            flags: Direction::Out,
+            lun: 0,
+            cdb_length: 0x6,
+            cd_code: CommandCode::from(code),
+            cd_opcode: 0,
+            cd_address: 0,
+            cd_length: 0,
+        }
+    }
+
+    /// Set the command-specific opcode byte (byte 1 of the command data block).
+    pub fn with_opcode(mut self, opcode: u8) -> CommandBlock {
+        self.cd_opcode = opcode;
+        self
+    }
+
+    /// Set the address field (bytes 2..6 of the command data block, big-endian).
+    pub fn with_address(mut self, address: u32) -> CommandBlock {
+        self.cd_address = address;
+        self
+    }
+
+    /// Set the length field (bytes 7..9 of the command data block, big-endian).
+    pub fn with_length(mut self, length: u16) -> CommandBlock {
+        self.cd_length = length;
+        self
+    }
+
+    /// Set the length of the command data block (6 or 10 for the standard commands).
+    pub fn with_cdb_length(mut self, cdb_length: u8) -> CommandBlock {
+        self.cdb_length = cdb_length;
+        self
+    }
+
+    /// Set the data phase: its direction and length in bytes.
+    pub(crate) fn with_data_phase(
+        mut self,
+        flags: Direction,
+        transfer_length: u32,
+    ) -> CommandBlock {
+        self.flags = flags;
+        self.transfer_length = transfer_length;
+        self
+    }
+
     pub fn tag(&self) -> u32 {
         self.tag
     }
@@ -582,8 +648,7 @@ impl CommandBlock {
             .map_err(|e| CommandBlockParseError::UnknownFlags(e.number))?;
         let lun = bytes.get_u8();
         let cdb_length = bytes.get_u8();
-        let cd_code = CommandCode::try_from(bytes.get_u8())
-            .map_err(|e| CommandBlockParseError::UnknownCommandCode(e.number))?;
+        let cd_code = CommandCode::from(bytes.get_u8());
         let cd_opcode = bytes.get_u8();
         let cd_address = bytes.get_u32();
         bytes.advance(1);
@@ -635,5 +700,37 @@ mod test {
         c.to_bytes(&mut b);
         let c2 = CommandBlock::from_bytes(&b).unwrap();
         assert_eq!(c, c2);
+    }
+
+    #[test]
+    fn command_code_other_round_trips() {
+        for code in 0..=u8::MAX {
+            assert_eq!(u8::from(CommandCode::from(code)), code);
+        }
+        assert_eq!(CommandCode::from(0xc2), CommandCode::Other(0xc2));
+        assert_eq!(CommandCode::from(0xaa), CommandCode::ReadCapability);
+    }
+
+    #[test]
+    fn custom_cbw() {
+        let c = CommandBlock::custom(0xc0)
+            .with_opcode(1)
+            .with_address(0x11223344)
+            .with_length(0x5566)
+            .with_cdb_length(0xa)
+            .with_data_phase(Direction::In, 32);
+        let mut b = [0u8; 31];
+        assert_eq!(c.to_bytes(&mut b), COMMAND_BLOCK_BYTES);
+        assert_eq!(&b[..4], b"USBC");
+        // transfer length (LE), flags, lun, cdb length
+        assert_eq!(&b[8..15], &[32, 0, 0, 0, 0x80, 0, 0xa]);
+        // code, opcode, address (BE), reserved, length (BE)
+        assert_eq!(
+            &b[15..24],
+            &[0xc0, 1, 0x11, 0x22, 0x33, 0x44, 0, 0x55, 0x66]
+        );
+        let c2 = CommandBlock::from_bytes(&b).unwrap();
+        assert_eq!(c, c2);
+        assert_eq!(c2.cd_code(), CommandCode::Other(0xc0));
     }
 }
