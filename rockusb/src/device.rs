@@ -81,6 +81,11 @@ where
         &self.transport
     }
 
+    /// Get a mutable reference to the underlying transport
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
     /// retrieve SoC flash identifier
     pub async fn flash_id(&mut self) -> DeviceResult<FlashId, T> {
         self.transport

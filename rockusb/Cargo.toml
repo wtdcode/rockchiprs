@@ -13,7 +13,9 @@ autoexamples = false
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [features]
 libusb = ["dep:rusb"]
-nusb = ["dep:nusb", "async"]
+nusb = ["dep:nusb", "nusb/tokio", "async"]
+# The synchronous API over nusb, without an async runtime.
+nusb-blocking = ["dep:nusb"]
 async = ["dep:futures"]
 
 [dependencies]
@@ -24,7 +26,7 @@ num_enum = "0.7"
 strum = { version = "0.28", features = ["derive"] }
 thiserror = "2.0.7"
 rusb = { version = "0.9.4", optional = true }
-nusb = { version = "0.2.1", optional = true, features = [ "tokio" ] }
+nusb = { version = "0.2.1", optional = true }
 futures = { version = "0.3.31", optional = true }
 maybe-async-cfg = "0.2.5"
 
@@ -54,3 +56,7 @@ required-features = ["nusb"]
 [[example]]
 name="rockusb-libusb"
 required-features = ["libusb"]
+
+[[example]]
+name="rockusb-nusb-blocking"
+required-features = ["nusb-blocking"]

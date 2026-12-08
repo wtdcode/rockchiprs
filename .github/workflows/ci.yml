@@ -48,6 +48,7 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo clippy --all-targets --features=nusb -- -D warnings
       - run: cargo clippy --all-targets --features=libusb -- -D warnings
+      - run: cargo clippy --all-targets --features=nusb-blocking -- -D warnings
       - run: cargo clippy --all-targets --features=async -- -D warnings
 
   allgreen:

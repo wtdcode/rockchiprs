@@ -9,6 +9,9 @@ pub mod libusb;
 /// nusb transport implementation
 #[cfg(feature = "nusb")]
 pub mod nusb;
+/// blocking nusb transport implementation, for the synchronous API
+#[cfg(feature = "nusb-blocking")]
+pub mod nusb_blocking;
 /// sans-io protocol implementations
 ///
 /// This module contains all protocol logic; Each operation implements the [operation::OperationSteps]
