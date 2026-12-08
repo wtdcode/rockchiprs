@@ -21,6 +21,10 @@ pub struct MockDeviceConfig {
     pub flash: Vec<u8>,
     pub block_size_sectors: u16,
     pub flash_info_extra: [u8; 5],
+    /// Replies to custom (vendor) commands that read data, by command code.
+    /// A custom read whose code has no reply here fails with a FAILED status,
+    /// as a loader does for a command it does not know.
+    pub custom_replies: BTreeMap<u8, Vec<u8>>,
 }
 
 impl Default for MockDeviceConfig {
@@ -32,6 +36,7 @@ impl Default for MockDeviceConfig {
             flash: vec![0xff; DEFAULT_SECTORS * rockusb::protocol::SECTOR_SIZE as usize],
             block_size_sectors: DEFAULT_BLOCK_SIZE_SECTORS,
             flash_info_extra: [0; 5],
+            custom_replies: BTreeMap::new(),
         }
     }
 }
@@ -64,6 +69,8 @@ impl MockDevice {
                 flash: config.flash,
                 block_size_sectors: config.block_size_sectors,
                 flash_info_extra: config.flash_info_extra,
+                custom_replies: config.custom_replies,
+                custom_commands: Vec::new(),
                 maskrom_areas: BTreeMap::new(),
                 last_reset: None,
                 current_command: CommandState::None,
@@ -89,6 +96,12 @@ impl MockDevice {
 
     pub fn last_reset(&self) -> Option<ResetOpcode> {
         self.state().last_reset
+    }
+
+    /// Every custom (vendor) command received, in order: the command block
+    /// and the data it carried (empty for commands without an OUT data phase).
+    pub fn custom_commands(&self) -> &[(CommandBlock, Vec<u8>)] {
+        &self.state().custom_commands
     }
 }
 
@@ -148,6 +161,8 @@ pub struct MockState {
     flash: Vec<u8>,
     block_size_sectors: u16,
     flash_info_extra: [u8; 5],
+    custom_replies: BTreeMap<u8, Vec<u8>>,
+    custom_commands: Vec<(CommandBlock, Vec<u8>)>,
     maskrom_areas: BTreeMap<u16, Vec<u8>>,
     last_reset: Option<ResetOpcode>,
     // Current command
@@ -187,26 +202,38 @@ impl MockState {
     fn handle_zero_length_command(
         &mut self,
         command: &CommandBlock,
-    ) -> Result<(), MockTransportError> {
+    ) -> Result<Status, MockTransportError> {
         match command.cd_code() {
+            CommandCode::Other(_) => {
+                self.custom_commands.push((command.clone(), Vec::new()));
+                Ok(Status::SUCCESS)
+            }
             CommandCode::EraseLBA | CommandCode::EraseForce => {
                 let range = self.flash_range(command.cd_address(), command.cd_length())?;
                 self.flash[range].fill(0xff);
-                Ok(())
+                Ok(Status::SUCCESS)
             }
             CommandCode::DeviceReset => {
                 self.last_reset = Some(
                     ResetOpcode::try_from(command.cd_opcode())
                         .map_err(|_| MockTransportError::InvalidReset(command.cd_opcode()))?,
                 );
-                Ok(())
+                Ok(Status::SUCCESS)
             }
             code => Err(MockTransportError::UnknownCommand(code)),
         }
     }
 
-    fn write_io(&mut self, command: &CommandBlock, data: &[u8]) -> Result<(), MockTransportError> {
+    fn write_io(
+        &mut self,
+        command: &CommandBlock,
+        data: &[u8],
+    ) -> Result<Status, MockTransportError> {
         match command.cd_code() {
+            CommandCode::Other(_) => {
+                self.custom_commands.push((command.clone(), data.to_vec()));
+                Ok(Status::SUCCESS)
+            }
             CommandCode::WriteLBA => {
                 let range = self.flash_range(command.cd_address(), command.cd_length())?;
                 if data.len() != range.len() {
@@ -216,7 +243,7 @@ impl MockState {
                     });
                 }
                 self.flash[range].copy_from_slice(data);
-                Ok(())
+                Ok(Status::SUCCESS)
             }
             _ => Err(MockTransportError::UnexpectedWrite),
         }
@@ -226,8 +253,22 @@ impl MockState {
         &mut self,
         command: &CommandBlock,
         data: &mut [u8],
-    ) -> Result<(), MockTransportError> {
+    ) -> Result<Status, MockTransportError> {
         match command.cd_code() {
+            CommandCode::Other(code) => {
+                self.custom_commands.push((command.clone(), Vec::new()));
+                match self.custom_replies.get(&code) {
+                    Some(reply) => {
+                        self.copy_reply_slice(reply, data)?;
+                        Ok(Status::SUCCESS)
+                    }
+                    None => {
+                        // A loader pads the data phase of a command it fails.
+                        data.fill(0);
+                        Ok(Status::FAILED)
+                    }
+                }
+            }
             CommandCode::ReadFlashId => self.copy_reply(&self.flash_id, data),
             CommandCode::ReadFlashInfo => self.copy_reply(&self.flash_info(), data),
             CommandCode::ReadChipInfo => self.copy_reply(&self.chip_info, data),
@@ -241,7 +282,7 @@ impl MockState {
                     });
                 }
                 data.copy_from_slice(&self.flash[range]);
-                Ok(())
+                Ok(Status::SUCCESS)
             }
             _ => Err(MockTransportError::UnexpectedRead),
         }
@@ -252,8 +293,8 @@ impl MockState {
             CommandState::None => {
                 let command = CommandBlock::from_bytes(data)?;
                 if command.transfer_length() == 0 {
-                    self.handle_zero_length_command(&command)?;
-                    self.current_command = CommandState::Status(command, Status::SUCCESS);
+                    let status = self.handle_zero_length_command(&command)?;
+                    self.current_command = CommandState::Status(command, status);
                 } else {
                     self.current_command = CommandState::IO(command);
                 }
@@ -261,8 +302,8 @@ impl MockState {
             }
             CommandState::IO(command) => {
                 if command.direction() == Direction::Out {
-                    self.write_io(&command, data)?;
-                    self.current_command = CommandState::Status(command.clone(), Status::SUCCESS);
+                    let status = self.write_io(&command, data)?;
+                    self.current_command = CommandState::Status(command.clone(), status);
                     Ok(())
                 } else {
                     Err(MockTransportError::UnexpectedWrite)
@@ -277,8 +318,8 @@ impl MockState {
             CommandState::None => Err(MockTransportError::UnexpectedRead),
             CommandState::IO(command) => {
                 if command.direction() == Direction::In {
-                    self.read_io(&command, data)?;
-                    self.current_command = CommandState::Status(command.clone(), Status::SUCCESS);
+                    let status = self.read_io(&command, data)?;
+                    self.current_command = CommandState::Status(command.clone(), status);
                     Ok(())
                 } else {
                     Err(MockTransportError::UnexpectedRead)
@@ -304,7 +345,12 @@ impl MockState {
         &self,
         reply: &[u8; N],
         data: &mut [u8],
-    ) -> Result<(), MockTransportError> {
+    ) -> Result<Status, MockTransportError> {
+        self.copy_reply_slice(reply, data)?;
+        Ok(Status::SUCCESS)
+    }
+
+    fn copy_reply_slice(&self, reply: &[u8], data: &mut [u8]) -> Result<(), MockTransportError> {
         if data.len() != reply.len() {
             return Err(MockTransportError::InvalidTransferLength {
                 expected: reply.len(),
